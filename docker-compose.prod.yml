@@ -1,0 +1,87 @@
+# 生产编排：app + mysql + redis 全部跑在容器内，只把应用端口暴露到宿主机回环地址
+# 使用：cd /opt/jiawuji && docker compose -f docker-compose.prod.yml up -d --build
+# 注意：MySQL/Redis 不映射宿主机端口，避免与宝塔面板已装的实例抢端口，也避免被公网扫描
+name: jiawuji
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: jiawuji-backend:latest
+    container_name: jiawuji-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      # 仅绑定回环地址，由宝塔 Nginx 反向代理对外提供 HTTPS
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  mysql:
+    image: mysql:8.0
+    container_name: jiawuji-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      # 4G 内存机器，缓冲池不要开太大
+      - --innodb-buffer-pool-size=512M
+      - --max-connections=100
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  redis:
+    image: redis:7
+    container_name: jiawuji-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 256mb
+      - --requirepass
+      - ${REDIS_PASSWORD}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mysql-data:
+  redis-data:

@@ -1,0 +1,7 @@
+# 生产环境必须通过环境变量注入敏感配置，缺失时启动失败
+jiawuji:
+  jwt:
+    secret: ${JWT_SECRET}
+  wx:
+    app-id: ${WX_APP_ID}
+    app-secret: ${WX_APP_SECRET}

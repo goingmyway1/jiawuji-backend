@@ -1,0 +1,62 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: jiawuji-backend
+  datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:jiawuji}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:jiawuji}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 4
+      connection-timeout: 3000
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: 0
+      timeout: 2s
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    validate-on-migrate: true
+
+jiawuji:
+  jwt:
+    secret: ${JWT_SECRET:dev-only-secret-change-me-please-32bytes-min}
+    expire-days: 7
+  family:
+    invite-code-ttl-days: 7
+    member-limit: 20
+  inventory:
+    undo-window-seconds: 5
+  notification:
+    expiry-window-days: 30
+    urgent-window-days: 7
+    daily-instant-limit: 3
+    default-summary-hour: 9
+  wx:
+    app-id: ${WX_APP_ID:}
+    app-secret: ${WX_APP_SECRET:}
+    templates:
+      stock: ${WX_TEMPLATE_STOCK:}
+      expiry: ${WX_TEMPLATE_EXPIRY:}
+      family: ${WX_TEMPLATE_FAMILY:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+
+logging:
+  level:
+    com.jiawuji: INFO
+    org.springframework.jdbc.core: INFO

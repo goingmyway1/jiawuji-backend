@@ -1,0 +1,39 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: jiawuji-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: jiawuji
+      MYSQL_DATABASE: jiawuji
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - jiawuji-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pjiawuji"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7
+    container_name: jiawuji-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - jiawuji-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  jiawuji-mysql-data:
+  jiawuji-redis-data:
