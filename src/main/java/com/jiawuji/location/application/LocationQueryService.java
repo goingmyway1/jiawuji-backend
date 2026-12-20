@@ -7,7 +7,11 @@ import com.jiawuji.location.infrastructure.LocationRepository.LocationRow;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /** 位置只读能力，供 catalog / inventory / restock 校验与展示路径。 */
 @Service
@@ -48,6 +52,44 @@ public class LocationQueryService {
                     .ifPresent(r -> names.add(r.name()));
         }
         return names;
+    }
+
+    /** 批量解析多条物化路径（如 "/1/5/12/"），单次 IN 查询返回 path -> 节点名称链。 */
+    public Map<String, List<String>> batchPathNames(long familyId, List<String> rawPaths) {
+        if (rawPaths == null || rawPaths.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<Long>> parsedMap = new HashMap<>();
+        Set<Long> allIds = new LinkedHashSet<>();
+        for (String raw : rawPaths) {
+            if (raw == null || raw.isBlank() || parsedMap.containsKey(raw)) {
+                continue;
+            }
+            List<Long> ids = parsePath(raw);
+            if (!ids.isEmpty()) {
+                parsedMap.put(raw, ids);
+                allIds.addAll(ids);
+            }
+        }
+        if (allIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> nameById = new HashMap<>();
+        for (LocationRow row : locationRepository.findByIds(familyId, new ArrayList<>(allIds))) {
+            nameById.put(row.id(), row.name());
+        }
+        Map<String, List<String>> result = new HashMap<>();
+        for (Map.Entry<String, List<Long>> entry : parsedMap.entrySet()) {
+            List<String> names = new ArrayList<>(entry.getValue().size());
+            for (Long id : entry.getValue()) {
+                String name = nameById.get(id);
+                if (name != null) {
+                    names.add(name);
+                }
+            }
+            result.put(entry.getKey(), List.copyOf(names));
+        }
+        return result;
     }
 
     private List<Long> parsePath(String path) {

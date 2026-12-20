@@ -5,6 +5,8 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
@@ -12,16 +14,27 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.Set;
 
 /** JWT 签发与校验，sub 存 userId。 */
 @Component
 public class JwtProvider {
 
+    private static final Set<String> PLACEHOLDER_SECRETS = Set.of(
+            "dev-only-secret-change-me-please-32bytes-min",
+            "change-me-to-a-random-48-byte-secret"
+    );
+
     private final SecretKey key;
     private final Duration ttl;
 
-    public JwtProvider(AppProperties properties) {
-        byte[] secret = properties.getJwt().getSecret().getBytes(StandardCharsets.UTF_8);
+    public JwtProvider(AppProperties properties, Environment environment) {
+        String rawSecret = properties.getJwt().getSecret();
+        if (environment.acceptsProfiles(Profiles.of("prod"))
+                && (rawSecret == null || PLACEHOLDER_SECRETS.contains(rawSecret.trim()))) {
+            throw new IllegalStateException("生产环境禁止使用占位 JWT_SECRET，请配置随机强密钥");
+        }
+        byte[] secret = (rawSecret == null ? "" : rawSecret).getBytes(StandardCharsets.UTF_8);
         if (secret.length < 32) {
             throw new IllegalStateException("JWT secret 至少 32 字节，请通过 JWT_SECRET 配置");
         }

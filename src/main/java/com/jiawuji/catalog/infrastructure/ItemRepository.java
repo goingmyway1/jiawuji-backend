@@ -25,7 +25,8 @@ public class ItemRepository {
                    i.enable_expiry_alert, i.purchase_date, i.purchase_price, i.production_date,
                    i.shelf_life_days, i.expiry_date, i.opened_date, i.status, i.created_by,
                    i.created_at, i.updated_at,
-                   COALESCE(s.quantity, 0) AS quantity, s.location_id, l.name AS location_name
+                   COALESCE(s.quantity, 0) AS quantity, s.location_id,
+                   l.name AS location_name, l.path AS location_raw_path
               FROM item i
               JOIN category c ON c.id = i.category_id AND c.family_id = i.family_id
               LEFT JOIN stock s ON s.item_id = i.id AND s.family_id = i.family_id
@@ -208,7 +209,7 @@ public class ItemRepository {
                           Integer shelfLifeDays, LocalDate expiryDate, LocalDate openedDate,
                           String status, long createdBy, LocalDateTime createdAt,
                           LocalDateTime updatedAt, BigDecimal quantity, Long locationId,
-                          String locationName) {
+                          String locationName, String locationRawPath) {
         static final RowMapper<ItemRow> MAPPER = (rs, rowNum) -> new ItemRow(
                 rs.getLong("id"),
                 rs.getLong("family_id"),
@@ -237,6 +238,7 @@ public class ItemRepository {
                 rs.getObject("updated_at", LocalDateTime.class),
                 rs.getBigDecimal("quantity"),
                 rs.getObject("location_id", Long.class),
-                rs.getString("location_name"));
+                rs.getString("location_name"),
+                rs.getString("location_raw_path"));
     }
 }

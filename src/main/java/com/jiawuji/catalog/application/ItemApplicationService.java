@@ -23,6 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 @Service
 public class ItemApplicationService {
@@ -57,9 +59,13 @@ public class ItemApplicationService {
         int safePage = Math.max(page, 1);
         int safeSize = Math.min(Math.max(size, 1), 100);
         long total = itemRepository.count(familyId, filter);
-        List<ItemSummary> list = itemRepository.list(familyId, filter,
-                        (safePage - 1) * safeSize, safeSize).stream()
-                .map(this::toSummary)
+        List<ItemRow> rows = itemRepository.list(familyId, filter,
+                (safePage - 1) * safeSize, safeSize);
+        Map<String, List<String>> pathNamesMap = locationQueryService.batchPathNames(
+                familyId,
+                rows.stream().map(ItemRow::locationRawPath).filter(Objects::nonNull).toList());
+        List<ItemSummary> list = rows.stream()
+                .map(row -> toSummary(row, resolvePathNames(row, pathNamesMap)))
                 .toList();
         return PageResult.of(list, total, safePage, safeSize);
     }
@@ -217,11 +223,23 @@ public class ItemApplicationService {
         return trimmed;
     }
 
-    private ItemSummary toSummary(ItemRow row) {
+    private List<String> resolvePathNames(ItemRow row, Map<String, List<String>> pathNamesMap) {
+        if (row.locationRawPath() != null) {
+            List<String> names = pathNamesMap.get(row.locationRawPath());
+            if (names != null && !names.isEmpty()) {
+                return names;
+            }
+        }
+        return row.locationName() != null && !row.locationName().isBlank()
+                ? List.of(row.locationName())
+                : List.of();
+    }
+
+    private ItemSummary toSummary(ItemRow row, List<String> locationPath) {
         return new ItemSummary(row.id(), row.name(), row.brand(), row.categoryId(), row.categoryName(),
                 row.unit(), row.quantity(), row.minQuantity(),
                 StockState.of(row.quantity(), row.minQuantity()).name(), row.locationId(),
-                row.locationName(), row.expiryDate(), row.status(), row.updatedAt());
+                row.locationName(), locationPath, row.expiryDate(), row.status(), row.updatedAt());
     }
 
     private ItemDetail toDetail(long familyId, ItemRow row, List<LogView> recentLogs) {
@@ -232,7 +250,7 @@ public class ItemApplicationService {
                 row.shelfLifeDays(), row.expiryDate(), row.openedDate(), row.status(), row.quantity(),
                 StockState.of(row.quantity(), row.minQuantity()).name(), row.locationId(),
                 row.locationName(), locationQueryService.pathNames(familyId, row.locationId()),
-                recentLogs, row.createdAt(), row.updatedAt());
+                recentLogs, row.createdBy(), row.createdAt(), row.updatedAt());
     }
 
     public record ItemCommand(Long categoryId, String name, String brand, String specification,
@@ -255,7 +273,7 @@ public class ItemApplicationService {
     public record ItemSummary(long id, String name, String brand, long categoryId, String categoryName,
                               String unit, BigDecimal quantity, BigDecimal minQuantity,
                               String stockState, Long locationId, String locationName,
-                              LocalDate expiryDate, String status,
+                              List<String> locationPath, LocalDate expiryDate, String status,
                               java.time.LocalDateTime updatedAt) {
     }
 
@@ -268,6 +286,7 @@ public class ItemApplicationService {
                              LocalDate openedDate, String status, BigDecimal quantity,
                              String stockState, Long locationId, String locationName,
                              List<String> locationPath, List<LogView> recentLogs,
-                             java.time.LocalDateTime createdAt, java.time.LocalDateTime updatedAt) {
+                             long createdBy, java.time.LocalDateTime createdAt,
+                             java.time.LocalDateTime updatedAt) {
     }
 }

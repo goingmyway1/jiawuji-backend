@@ -5,3 +5,9 @@ jiawuji:
   wx:
     app-id: ${WX_APP_ID}
     app-secret: ${WX_APP_SECRET}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
