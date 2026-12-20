@@ -6,8 +6,8 @@ import org.springframework.jdbc.core.simple.SimpleJdbcInsert;
 import org.springframework.stereotype.Repository;
 
 import javax.sql.DataSource;
-import java.time.LocalDate;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -61,6 +61,17 @@ public class LocationRepository {
     public Optional<LocationRow> findById(long familyId, long id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM location WHERE family_id = ? AND id = ?",
                 LocationRow.MAPPER, familyId, id).stream().findFirst();
+    }
+
+    public Optional<LocationRow> findByParentAndName(long familyId, Long parentId, String name) {
+        if (parentId == null) {
+            return jdbc.query("SELECT " + COLUMNS + " FROM location "
+                            + "WHERE family_id = ? AND parent_id IS NULL AND name = ? LIMIT 1",
+                    LocationRow.MAPPER, familyId, name).stream().findFirst();
+        }
+        return jdbc.query("SELECT " + COLUMNS + " FROM location "
+                        + "WHERE family_id = ? AND parent_id = ? AND name = ? LIMIT 1",
+                LocationRow.MAPPER, familyId, parentId, name).stream().findFirst();
     }
 
     public List<LocationRow> listTopLevel(long familyId, String type) {
@@ -158,7 +169,14 @@ public class LocationRepository {
     public List<LocationItemRow> listItems(long familyId, long locationId) {
         return jdbc.query("""
                 SELECT i.id AS item_id, i.name, i.unit, s.quantity,
-                       COALESCE(i.min_quantity, 0) AS min_quantity, i.expiry_date
+                       COALESCE(i.min_quantity, 0) AS min_quantity,
+                       CASE
+                         WHEN i.expiry_date IS NOT NULL AND i.opened_date IS NOT NULL AND COALESCE(i.opened_shelf_days, 0) > 0
+                           THEN LEAST(i.expiry_date, DATE_ADD(i.opened_date, INTERVAL i.opened_shelf_days DAY))
+                         WHEN i.opened_date IS NOT NULL AND COALESCE(i.opened_shelf_days, 0) > 0
+                           THEN DATE_ADD(i.opened_date, INTERVAL i.opened_shelf_days DAY)
+                         ELSE i.expiry_date
+                       END AS expiry_date
                   FROM stock s
                   JOIN item i ON i.id = s.item_id AND i.family_id = s.family_id
                  WHERE s.family_id = ? AND s.location_id = ? AND i.status <> 'DELETED'
@@ -192,7 +210,8 @@ public class LocationRepository {
     public void updateBasic(long familyId, long id, String name, String type, String description,
                             int sortOrder) {
         jdbc.update("""
-                UPDATE location SET name = ?, type = ?, description = ?, sort_order = ?
+                UPDATE location
+                   SET name = ?, type = ?, description = ?, sort_order = ?
                  WHERE family_id = ? AND id = ?
                 """, name, type, description, sortOrder, familyId, id);
     }
@@ -207,7 +226,8 @@ public class LocationRepository {
     }
 
     public record LocationRow(long id, long familyId, Long parentId, String name, String type,
-                              String path, int depth, String description, int sortOrder) {
+                              String path, int depth, String description,
+                              int sortOrder) {
         static final RowMapper<LocationRow> MAPPER = (rs, rowNum) -> new LocationRow(
                 rs.getLong("id"),
                 rs.getLong("family_id"),

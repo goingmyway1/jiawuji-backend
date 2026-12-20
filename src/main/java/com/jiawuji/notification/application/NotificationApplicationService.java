@@ -10,6 +10,7 @@ import com.jiawuji.notification.infrastructure.NotificationRepository.ExpiryTarg
 import com.jiawuji.notification.infrastructure.NotificationRepository.ItemInfo;
 import com.jiawuji.notification.infrastructure.NotificationRepository.NotificationRow;
 import com.jiawuji.notification.infrastructure.NotificationRepository.PreferenceRow;
+import com.jiawuji.notification.infrastructure.NotificationRepository.ReplaceDueItem;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -145,7 +146,7 @@ public class NotificationApplicationService {
         notificationRepository.insert(familyId, type, "PERSONAL", targetUserId, null, title, content, null);
     }
 
-    /** 每日扫描到期物品，按每位成员的临期窗口生成个人级通知。 */
+    /** 每日扫描到期物品（含开封保质期 PAO），按每位成员的临期窗口生成个人级通知。 */
     public void scanExpiry() {
         LocalDate today = LocalDate.now(ZONE);
         for (Long familyId : notificationRepository.familyIdsWithExpiryItems()) {
@@ -177,6 +178,34 @@ public class NotificationApplicationService {
                     notificationRepository.insert(familyId, "EXPIRED", "PERSONAL", target.userId(),
                             item.id(), "已过期", "「" + item.name() + "」已过期，请及时处理",
                             "EXPIRED:" + item.id() + ":" + target.userId() + ":" + today);
+                }
+            }
+        }
+    }
+
+    /** 每日扫描耗材定期换新（距下次换新 <= 3 天或已超期）。 */
+    public void scanReplacement() {
+        LocalDate today = LocalDate.now(ZONE);
+        LocalDate cutoff = today.plusDays(3);
+        for (Long familyId : notificationRepository.familyIdsWithReplaceItems()) {
+            List<ReplaceDueItem> dueItems = notificationRepository.replaceDueItems(familyId, cutoff);
+            if (dueItems.isEmpty()) {
+                continue;
+            }
+            for (ExpiryTarget target : notificationRepository.expiryTargets(familyId)) {
+                if (!target.expiryAlert()) {
+                    continue;
+                }
+                for (ReplaceDueItem item : dueItems) {
+                    long days = ChronoUnit.DAYS.between(today, item.nextReplaceDate());
+                    String content = days < 0
+                            ? "「" + item.name() + "」已超建议换新期 " + (-days) + " 天，记得更换"
+                            : (days == 0
+                                ? "「" + item.name() + "」今天到达建议换新日"
+                                : "「" + item.name() + "」还有 " + days + " 天需要换新");
+                    String dedupe = "REPLACE:" + item.id() + ":" + target.userId() + ":" + today;
+                    notificationRepository.insert(familyId, "REPLACE_DUE", "PERSONAL",
+                            target.userId(), item.id(), "耗材换新提醒", content, dedupe);
                 }
             }
         }

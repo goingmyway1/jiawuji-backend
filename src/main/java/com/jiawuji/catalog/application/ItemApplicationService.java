@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -30,6 +31,7 @@ import java.util.Objects;
 public class ItemApplicationService {
 
     private static final List<String> ADMIN_ROLES = List.of("OWNER", "ADMIN");
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final ItemRepository itemRepository;
     private final CategoryRepository categoryRepository;
@@ -103,6 +105,22 @@ public class ItemApplicationService {
         return detail(familyId, itemId);
     }
 
+    /** 标记今日开封并设置开封后有效天数（PAO）。 */
+    @Transactional
+    public ItemDetail markOpened(long familyId, long itemId, LocalDate openedDate, Integer openedShelfDays) {
+        ItemRow current = requireRow(familyId, itemId);
+        if ("ARCHIVED".equals(current.status())) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "已归档物品不可操作");
+        }
+        if (openedShelfDays != null && openedShelfDays < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "开封有效天数不能为负数");
+        }
+        LocalDate targetDate = openedDate == null ? LocalDate.now(ZONE) : openedDate;
+        boolean enableAlert = openedShelfDays != null && openedShelfDays > 0;
+        itemRepository.markOpened(familyId, itemId, targetDate, openedShelfDays, enableAlert);
+        return detail(familyId, itemId);
+    }
+
     /** 归档后不参与预警与自动补货，自动待购项由补货模块监听取消。 */
     @Transactional
     public void archive(long familyId, long itemId) {
@@ -148,6 +166,26 @@ public class ItemApplicationService {
         itemRepository.updatePurchaseInfo(familyId, itemId, purchasePrice, expiryDate);
     }
 
+    public static LocalDate computeEffectiveExpiry(LocalDate expiryDate, LocalDate openedDate,
+                                                   Integer openedShelfDays) {
+        LocalDate paoExpiry = (openedDate != null && openedShelfDays != null && openedShelfDays > 0)
+                ? openedDate.plusDays(openedShelfDays)
+                : null;
+        if (expiryDate != null && paoExpiry != null) {
+            return expiryDate.isBefore(paoExpiry) ? expiryDate : paoExpiry;
+        }
+        return expiryDate != null ? expiryDate : paoExpiry;
+    }
+
+    public static LocalDate computeNextReplaceDate(boolean enableReplaceAlert, LocalDate lastReplacedDate,
+                                                   Integer replaceCycleDays) {
+        if (!enableReplaceAlert || lastReplacedDate == null || replaceCycleDays == null
+                || replaceCycleDays <= 0) {
+            return null;
+        }
+        return lastReplacedDate.plusDays(replaceCycleDays);
+    }
+
     private ItemRow requireRow(long familyId, long itemId) {
         ItemRow row = itemRepository.find(familyId, itemId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "物品不存在"));
@@ -184,21 +222,38 @@ public class ItemApplicationService {
         if (expiryDate == null && command.productionDate() != null && command.shelfLifeDays() != null) {
             expiryDate = command.productionDate().plusDays(command.shelfLifeDays());
         }
-        boolean expiryAlert = command.enableExpiryAlert() != null && command.enableExpiryAlert();
-        if (expiryAlert && expiryDate == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "开启保质期管理后需填写到期日期");
-        }
         if (command.shelfLifeDays() != null && command.shelfLifeDays() < 0) {
             throw new BizException(ErrorCode.PARAM_INVALID, "保质期天数不能为负数");
         }
+        if (command.openedShelfDays() != null && command.openedShelfDays() < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "开封有效天数不能为负数");
+        }
+        LocalDate effectiveExpiry = computeEffectiveExpiry(expiryDate, command.openedDate(),
+                command.openedShelfDays());
+        boolean expiryAlert = command.enableExpiryAlert() != null && command.enableExpiryAlert();
+        if (expiryAlert && effectiveExpiry == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "开启保质期管理后需填写到期日期或开封有效期");
+        }
         if (command.purchasePrice() != null && command.purchasePrice().signum() < 0) {
             throw new BizException(ErrorCode.PARAM_INVALID, "购买价格不能为负数");
+        }
+        boolean replaceAlert = command.enableReplaceAlert() != null && command.enableReplaceAlert();
+        if (command.replaceCycleDays() != null && command.replaceCycleDays() < 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "更换周期天数不能为负数");
+        }
+        if (replaceAlert && (command.replaceCycleDays() == null || command.replaceCycleDays() <= 0)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "开启定期更换提醒后请填写更换周期天数");
+        }
+        LocalDate lastReplacedDate = command.lastReplacedDate();
+        if (replaceAlert && lastReplacedDate == null) {
+            lastReplacedDate = LocalDate.now(ZONE);
         }
         return new ItemData(command.categoryId(), name, brand, specification, note, unit,
                 minQuantity, targetQuantity, defaultUsageAmount, command.enableStockAlert(),
                 command.enableAutoRestock(), command.enableExpiryAlert(), command.purchaseDate(),
                 command.purchasePrice(), command.productionDate(), command.shelfLifeDays(),
-                expiryDate, command.openedDate());
+                expiryDate, command.openedDate(), command.openedShelfDays(),
+                replaceAlert, command.replaceCycleDays(), lastReplacedDate);
     }
 
     private String requireText(String value, int maxLength, String emptyMessage, String tooLongMessage) {
@@ -236,18 +291,33 @@ public class ItemApplicationService {
     }
 
     private ItemSummary toSummary(ItemRow row, List<String> locationPath) {
-        return new ItemSummary(row.id(), row.name(), row.brand(), row.categoryId(), row.categoryName(),
-                row.unit(), row.quantity(), row.minQuantity(),
+        LocalDate effectiveExpiry = computeEffectiveExpiry(row.expiryDate(), row.openedDate(),
+                row.openedShelfDays());
+        LocalDate nextReplace = computeNextReplaceDate(row.enableReplaceAlert(),
+                row.lastReplacedDate(), row.replaceCycleDays());
+        return new ItemSummary(row.id(), row.name(), row.brand(), row.categoryId(),
+                row.categoryName(), row.unit(), row.quantity(), row.minQuantity(),
+                row.targetQuantity(), row.defaultUsageAmount(),
                 StockState.of(row.quantity(), row.minQuantity()).name(), row.locationId(),
-                row.locationName(), locationPath, row.expiryDate(), row.status(), row.updatedAt());
+                row.locationName(), locationPath, row.expiryDate(), effectiveExpiry,
+                row.openedDate() != null, row.openedDate(), row.openedShelfDays(),
+                row.enableReplaceAlert(), row.replaceCycleDays(), row.lastReplacedDate(),
+                nextReplace, row.status(), row.updatedAt());
     }
 
     private ItemDetail toDetail(long familyId, ItemRow row, List<LogView> recentLogs) {
+        LocalDate effectiveExpiry = computeEffectiveExpiry(row.expiryDate(), row.openedDate(),
+                row.openedShelfDays());
+        LocalDate nextReplace = computeNextReplaceDate(row.enableReplaceAlert(),
+                row.lastReplacedDate(), row.replaceCycleDays());
         return new ItemDetail(row.id(), row.categoryId(), row.categoryName(), row.name(), row.brand(),
-                row.specification(), row.note(), row.unit(), row.minQuantity(), row.targetQuantity(),
-                row.defaultUsageAmount(), row.enableStockAlert(), row.enableAutoRestock(),
-                row.enableExpiryAlert(), row.purchaseDate(), row.purchasePrice(), row.productionDate(),
-                row.shelfLifeDays(), row.expiryDate(), row.openedDate(), row.status(), row.quantity(),
+                row.specification(), row.note(), row.unit(), row.minQuantity(),
+                row.targetQuantity(), row.defaultUsageAmount(), row.enableStockAlert(),
+                row.enableAutoRestock(), row.enableExpiryAlert(), row.purchaseDate(),
+                row.purchasePrice(), row.productionDate(), row.shelfLifeDays(), row.expiryDate(),
+                effectiveExpiry, row.openedDate() != null, row.openedDate(), row.openedShelfDays(),
+                row.enableReplaceAlert(), row.replaceCycleDays(), row.lastReplacedDate(),
+                nextReplace, row.status(), row.quantity(),
                 StockState.of(row.quantity(), row.minQuantity()).name(), row.locationId(),
                 row.locationName(), locationQueryService.pathNames(familyId, row.locationId()),
                 recentLogs, row.createdBy(), row.createdAt(), row.updatedAt());
@@ -260,6 +330,8 @@ public class ItemApplicationService {
                               Boolean enableExpiryAlert, LocalDate purchaseDate,
                               BigDecimal purchasePrice, LocalDate productionDate,
                               Integer shelfLifeDays, LocalDate expiryDate, LocalDate openedDate,
+                              Integer openedShelfDays, Boolean enableReplaceAlert,
+                              Integer replaceCycleDays, LocalDate lastReplacedDate,
                               BigDecimal initialQuantity, Long locationId) {
     }
 
@@ -270,20 +342,29 @@ public class ItemApplicationService {
                                Long locationId) {
     }
 
-    public record ItemSummary(long id, String name, String brand, long categoryId, String categoryName,
-                              String unit, BigDecimal quantity, BigDecimal minQuantity,
-                              String stockState, Long locationId, String locationName,
-                              List<String> locationPath, LocalDate expiryDate, String status,
+    public record ItemSummary(long id, String name, String brand, long categoryId,
+                              String categoryName, String unit, BigDecimal quantity,
+                              BigDecimal minQuantity, BigDecimal targetQuantity,
+                              BigDecimal defaultUsageAmount, String stockState, Long locationId,
+                              String locationName, List<String> locationPath, LocalDate expiryDate,
+                              LocalDate effectiveExpiryDate, boolean opened, LocalDate openedDate,
+                              Integer openedShelfDays, boolean enableReplaceAlert,
+                              Integer replaceCycleDays, LocalDate lastReplacedDate,
+                              LocalDate nextReplaceDate, String status,
                               java.time.LocalDateTime updatedAt) {
     }
 
     public record ItemDetail(long id, long categoryId, String categoryName, String name, String brand,
-                             String specification, String note, String unit, BigDecimal minQuantity,
-                             BigDecimal targetQuantity, BigDecimal defaultUsageAmount,
-                             boolean enableStockAlert, boolean enableAutoRestock,
-                             boolean enableExpiryAlert, LocalDate purchaseDate, BigDecimal purchasePrice,
+                             String specification, String note, String unit,
+                             BigDecimal minQuantity, BigDecimal targetQuantity,
+                             BigDecimal defaultUsageAmount, boolean enableStockAlert,
+                             boolean enableAutoRestock, boolean enableExpiryAlert,
+                             LocalDate purchaseDate, BigDecimal purchasePrice,
                              LocalDate productionDate, Integer shelfLifeDays, LocalDate expiryDate,
-                             LocalDate openedDate, String status, BigDecimal quantity,
+                             LocalDate effectiveExpiryDate, boolean opened, LocalDate openedDate,
+                             Integer openedShelfDays, boolean enableReplaceAlert,
+                             Integer replaceCycleDays, LocalDate lastReplacedDate,
+                             LocalDate nextReplaceDate, String status, BigDecimal quantity,
                              String stockState, Long locationId, String locationName,
                              List<String> locationPath, List<LogView> recentLogs,
                              long createdBy, java.time.LocalDateTime createdAt,

@@ -18,13 +18,24 @@ import java.util.Optional;
 @Repository
 public class ItemRepository {
 
+    private static final String EFFECTIVE_EXPIRY_EXPR = """
+            CASE
+              WHEN i.expiry_date IS NOT NULL AND i.opened_date IS NOT NULL AND COALESCE(i.opened_shelf_days, 0) > 0
+                THEN LEAST(i.expiry_date, DATE_ADD(i.opened_date, INTERVAL i.opened_shelf_days DAY))
+              WHEN i.opened_date IS NOT NULL AND COALESCE(i.opened_shelf_days, 0) > 0
+                THEN DATE_ADD(i.opened_date, INTERVAL i.opened_shelf_days DAY)
+              ELSE i.expiry_date
+            END
+            """;
+
     private static final String SELECT_BASE = """
             SELECT i.id, i.family_id, i.category_id, c.name AS category_name, i.name, i.brand,
                    i.specification, i.note, i.unit, i.min_quantity, i.target_quantity,
                    i.default_usage_amount, i.enable_stock_alert, i.enable_auto_restock,
                    i.enable_expiry_alert, i.purchase_date, i.purchase_price, i.production_date,
-                   i.shelf_life_days, i.expiry_date, i.opened_date, i.status, i.created_by,
-                   i.created_at, i.updated_at,
+                   i.shelf_life_days, i.expiry_date, i.opened_date, i.opened_shelf_days,
+                   i.enable_replace_alert, i.replace_cycle_days, i.last_replaced_date,
+                   i.status, i.created_by, i.created_at, i.updated_at,
                    COALESCE(s.quantity, 0) AS quantity, s.location_id,
                    l.name AS location_name, l.path AS location_raw_path
               FROM item i
@@ -40,11 +51,13 @@ public class ItemRepository {
         this.jdbc = jdbc;
         this.insert = new SimpleJdbcInsert(dataSource)
                 .withTableName("item")
-                .usingColumns("family_id", "category_id", "name", "brand", "specification", "note",
-                        "unit", "min_quantity", "target_quantity", "default_usage_amount",
-                        "enable_stock_alert", "enable_auto_restock", "enable_expiry_alert",
-                        "purchase_date", "purchase_price", "production_date", "shelf_life_days",
-                        "expiry_date", "opened_date", "status", "created_by")
+                .usingColumns("family_id", "category_id", "name", "brand", "specification",
+                        "note", "unit", "min_quantity", "target_quantity",
+                        "default_usage_amount", "enable_stock_alert", "enable_auto_restock",
+                        "enable_expiry_alert", "purchase_date", "purchase_price",
+                        "production_date", "shelf_life_days", "expiry_date", "opened_date",
+                        "opened_shelf_days", "enable_replace_alert", "replace_cycle_days",
+                        "last_replaced_date", "status", "created_by")
                 .usingGeneratedKeyColumns("id");
     }
 
@@ -70,6 +83,10 @@ public class ItemRepository {
         params.put("shelf_life_days", data.shelfLifeDays());
         params.put("expiry_date", data.expiryDate());
         params.put("opened_date", data.openedDate());
+        params.put("opened_shelf_days", data.openedShelfDays());
+        params.put("enable_replace_alert", data.enableReplaceAlert() != null && data.enableReplaceAlert());
+        params.put("replace_cycle_days", data.replaceCycleDays());
+        params.put("last_replaced_date", data.lastReplacedDate());
         params.put("status", "ACTIVE");
         params.put("created_by", createdBy);
         return insert.executeAndReturnKey(params).longValue();
@@ -103,21 +120,46 @@ public class ItemRepository {
     public void update(long familyId, long id, ItemData data) {
         jdbc.update("""
                 UPDATE item
-                   SET category_id = ?, name = ?, brand = ?, specification = ?, note = ?, unit = ?,
-                       min_quantity = ?, target_quantity = ?, default_usage_amount = ?,
-                       enable_stock_alert = ?, enable_auto_restock = ?, enable_expiry_alert = ?,
-                       purchase_date = ?, purchase_price = ?, production_date = ?, shelf_life_days = ?,
-                       expiry_date = ?, opened_date = ?
+                   SET category_id = ?, name = ?, brand = ?, specification = ?,
+                       note = ?, unit = ?, min_quantity = ?, target_quantity = ?,
+                       default_usage_amount = ?, enable_stock_alert = ?, enable_auto_restock = ?,
+                       enable_expiry_alert = ?, purchase_date = ?, purchase_price = ?,
+                       production_date = ?, shelf_life_days = ?, expiry_date = ?, opened_date = ?,
+                       opened_shelf_days = ?, enable_replace_alert = ?, replace_cycle_days = ?,
+                       last_replaced_date = ?
                  WHERE family_id = ? AND id = ?
                 """, data.categoryId(), data.name(), nullToEmpty(data.brand()),
-                nullToEmpty(data.specification()), nullToEmpty(data.note()), data.unit(),
+                nullToEmpty(data.specification()),
+                nullToEmpty(data.note()), data.unit(),
                 data.minQuantity(), data.targetQuantity(),
                 data.defaultUsageAmount() == null ? BigDecimal.ONE : data.defaultUsageAmount(),
                 data.enableStockAlert() == null || data.enableStockAlert(),
                 data.enableAutoRestock() != null && data.enableAutoRestock(),
                 data.enableExpiryAlert() != null && data.enableExpiryAlert(),
                 data.purchaseDate(), data.purchasePrice(), data.productionDate(),
-                data.shelfLifeDays(), data.expiryDate(), data.openedDate(), familyId, id);
+                data.shelfLifeDays(), data.expiryDate(), data.openedDate(),
+                data.openedShelfDays(),
+                data.enableReplaceAlert() != null && data.enableReplaceAlert(),
+                data.replaceCycleDays(), data.lastReplacedDate(), familyId, id);
+    }
+
+    public void markOpened(long familyId, long id, LocalDate openedDate, Integer openedShelfDays,
+                           boolean enableExpiryAlert) {
+        jdbc.update("""
+                UPDATE item
+                   SET opened_date = ?,
+                       opened_shelf_days = COALESCE(?, opened_shelf_days),
+                       enable_expiry_alert = CASE WHEN ? THEN 1 ELSE enable_expiry_alert END
+                 WHERE family_id = ? AND id = ?
+                """, openedDate, openedShelfDays, enableExpiryAlert, familyId, id);
+    }
+
+    public void markReplaced(long familyId, long id, LocalDate replacedDate) {
+        jdbc.update("""
+                UPDATE item
+                   SET last_replaced_date = ?
+                 WHERE family_id = ? AND id = ?
+                """, replacedDate, familyId, id);
     }
 
     public void updateStatus(long familyId, long id, String status) {
@@ -179,7 +221,8 @@ public class ItemRepository {
             case "low" -> " ORDER BY CASE WHEN COALESCE(s.quantity, 0) <= 0 THEN 0 "
                     + "WHEN COALESCE(s.quantity, 0) <= COALESCE(i.min_quantity, 0) THEN 1 ELSE 2 END, "
                     + "i.name ASC ";
-            case "expiry" -> " ORDER BY (i.expiry_date IS NULL), i.expiry_date ASC, i.name ASC ";
+            case "expiry" -> " ORDER BY (" + EFFECTIVE_EXPIRY_EXPR + " IS NULL), "
+                    + EFFECTIVE_EXPIRY_EXPR + " ASC, i.name ASC ";
             default -> " ORDER BY i.created_at DESC, i.id DESC ";
         };
     }
@@ -189,11 +232,14 @@ public class ItemRepository {
     }
 
     public record ItemData(long categoryId, String name, String brand, String specification,
-                           String note, String unit, BigDecimal minQuantity, BigDecimal targetQuantity,
-                           BigDecimal defaultUsageAmount, Boolean enableStockAlert,
-                           Boolean enableAutoRestock, Boolean enableExpiryAlert,
-                           LocalDate purchaseDate, BigDecimal purchasePrice, LocalDate productionDate,
-                           Integer shelfLifeDays, LocalDate expiryDate, LocalDate openedDate) {
+                           String note, String unit, BigDecimal minQuantity,
+                           BigDecimal targetQuantity, BigDecimal defaultUsageAmount,
+                           Boolean enableStockAlert, Boolean enableAutoRestock,
+                           Boolean enableExpiryAlert, LocalDate purchaseDate,
+                           BigDecimal purchasePrice, LocalDate productionDate,
+                           Integer shelfLifeDays, LocalDate expiryDate, LocalDate openedDate,
+                           Integer openedShelfDays, Boolean enableReplaceAlert,
+                           Integer replaceCycleDays, LocalDate lastReplacedDate) {
     }
 
     public record ItemFilter(String keyword, Long categoryId, Long locationId, String stockStatus,
@@ -201,12 +247,14 @@ public class ItemRepository {
     }
 
     public record ItemRow(long id, long familyId, long categoryId, String categoryName, String name,
-                          String brand, String specification, String note, String unit,
-                          BigDecimal minQuantity, BigDecimal targetQuantity,
+                          String brand, String specification, String note,
+                          String unit, BigDecimal minQuantity, BigDecimal targetQuantity,
                           BigDecimal defaultUsageAmount, boolean enableStockAlert,
                           boolean enableAutoRestock, boolean enableExpiryAlert,
                           LocalDate purchaseDate, BigDecimal purchasePrice, LocalDate productionDate,
                           Integer shelfLifeDays, LocalDate expiryDate, LocalDate openedDate,
+                          Integer openedShelfDays, boolean enableReplaceAlert,
+                          Integer replaceCycleDays, LocalDate lastReplacedDate,
                           String status, long createdBy, LocalDateTime createdAt,
                           LocalDateTime updatedAt, BigDecimal quantity, Long locationId,
                           String locationName, String locationRawPath) {
@@ -232,6 +280,10 @@ public class ItemRepository {
                 rs.getObject("shelf_life_days", Integer.class),
                 rs.getObject("expiry_date", LocalDate.class),
                 rs.getObject("opened_date", LocalDate.class),
+                rs.getObject("opened_shelf_days", Integer.class),
+                rs.getBoolean("enable_replace_alert"),
+                rs.getObject("replace_cycle_days", Integer.class),
+                rs.getObject("last_replaced_date", LocalDate.class),
                 rs.getString("status"),
                 rs.getLong("created_by"),
                 rs.getObject("created_at", LocalDateTime.class),

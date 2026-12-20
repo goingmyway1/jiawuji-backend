@@ -5,6 +5,7 @@ import com.jiawuji.catalog.application.ItemApplicationService;
 import com.jiawuji.catalog.application.ItemApplicationService.ItemCommand;
 import com.jiawuji.catalog.application.ItemApplicationService.ItemDetail;
 import com.jiawuji.catalog.application.ItemApplicationService.ItemSummary;
+import com.jiawuji.catalog.application.ItemLifecycleApplicationService;
 import com.jiawuji.catalog.infrastructure.ItemRepository.ItemFilter;
 import com.jiawuji.common.context.UserContext;
 import com.jiawuji.common.web.PageResult;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,14 +33,19 @@ import java.time.LocalDate;
 @RequestMapping("/api/v1/items")
 public class ItemController {
 
+    private static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
+
     private final ItemApplicationService itemApplicationService;
+    private final ItemLifecycleApplicationService itemLifecycleApplicationService;
     private final FamilyApplicationService familyApplicationService;
     private final AuditLogService auditLogService;
 
     public ItemController(ItemApplicationService itemApplicationService,
+                          ItemLifecycleApplicationService itemLifecycleApplicationService,
                           FamilyApplicationService familyApplicationService,
                           AuditLogService auditLogService) {
         this.itemApplicationService = itemApplicationService;
+        this.itemLifecycleApplicationService = itemLifecycleApplicationService;
         this.familyApplicationService = familyApplicationService;
         this.auditLogService = auditLogService;
     }
@@ -81,6 +88,34 @@ public class ItemController {
         return Result.ok(detail);
     }
 
+    /** 标记今日开封并设置开封后有效天数（PAO）。 */
+    @PostMapping("/{id}/open")
+    public Result<ItemDetail> markOpened(@PathVariable long id,
+                                         @RequestBody(required = false) OpenItemRequest request) {
+        long familyId = currentFamilyId();
+        LocalDate openedDate = request == null ? null : request.openedDate();
+        Integer openedShelfDays = request == null ? null : request.openedShelfDays();
+        ItemDetail detail = itemApplicationService.markOpened(familyId, id, openedDate, openedShelfDays);
+        record(familyId, "UPDATE_ITEM", id);
+        return Result.ok(detail);
+    }
+
+    /** 耗材换新重置周期，可选扣减 1 件备用库存。 */
+    @PostMapping("/{id}/replace")
+    public Result<ItemDetail> replace(
+            @PathVariable long id,
+            @RequestHeader(name = IDEMPOTENCY_HEADER, required = false) String idemKey,
+            @RequestBody(required = false) ReplaceItemRequest request) {
+        long userId = UserContext.require();
+        long familyId = familyApplicationService.requireMembership(userId).familyId();
+        LocalDate replacedDate = request == null ? null : request.replacedDate();
+        boolean deduct = request != null && Boolean.TRUE.equals(request.deductStock());
+        ItemDetail detail = itemLifecycleApplicationService.replace(familyId, userId, id,
+                replacedDate, deduct, idemKey);
+        record(familyId, "UPDATE_ITEM", id);
+        return Result.ok(detail);
+    }
+
     @PostMapping("/{id}/archive")
     public Result<Void> archive(@PathVariable long id) {
         long familyId = currentFamilyId();
@@ -117,11 +152,13 @@ public class ItemController {
 
     private ItemCommand toCommand(ItemRequest request, boolean create) {
         return new ItemCommand(request.categoryId(), request.name(), request.brand(),
-                request.specification(), request.note(), request.unit(), request.minQuantity(),
-                request.targetQuantity(), request.defaultUsageAmount(), request.enableStockAlert(),
-                request.enableAutoRestock(), request.enableExpiryAlert(), request.purchaseDate(),
-                request.purchasePrice(), request.productionDate(), request.shelfLifeDays(),
-                request.expiryDate(), request.openedDate(),
+                request.specification(), request.note(), request.unit(),
+                request.minQuantity(), request.targetQuantity(), request.defaultUsageAmount(),
+                request.enableStockAlert(), request.enableAutoRestock(), request.enableExpiryAlert(),
+                request.purchaseDate(), request.purchasePrice(), request.productionDate(),
+                request.shelfLifeDays(), request.expiryDate(), request.openedDate(),
+                request.openedShelfDays(), request.enableReplaceAlert(), request.replaceCycleDays(),
+                request.lastReplacedDate(),
                 create ? request.initialQuantity() : null, create ? request.locationId() : null);
     }
 
@@ -144,7 +181,17 @@ public class ItemController {
             Integer shelfLifeDays,
             LocalDate expiryDate,
             LocalDate openedDate,
+            Integer openedShelfDays,
+            Boolean enableReplaceAlert,
+            Integer replaceCycleDays,
+            LocalDate lastReplacedDate,
             BigDecimal initialQuantity,
             Long locationId) {
+    }
+
+    public record OpenItemRequest(LocalDate openedDate, Integer openedShelfDays) {
+    }
+
+    public record ReplaceItemRequest(LocalDate replacedDate, Boolean deductStock) {
     }
 }
