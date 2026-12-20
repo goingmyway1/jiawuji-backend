@@ -5,7 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** 每日 09:00 扫描临期与过期物品，生成个人级站内提醒。 */
+/** 每日 09:00 扫描临期（含开封 PAO）与耗材定期换新物品，生成个人级站内提醒。 */
 @Component
 public class ExpiryNotificationScheduler {
 
@@ -23,6 +23,11 @@ public class ExpiryNotificationScheduler {
             notificationApplicationService.scanExpiry();
         } catch (RuntimeException ex) {
             log.error("过期提醒扫描失败", ex);
+        }
+        try {
+            notificationApplicationService.scanReplacement();
+        } catch (RuntimeException ex) {
+            log.error("耗材换新提醒扫描失败", ex);
         }
     }
 }

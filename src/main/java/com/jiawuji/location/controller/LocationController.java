@@ -5,8 +5,11 @@ import com.jiawuji.common.context.UserContext;
 import com.jiawuji.common.web.Result;
 import com.jiawuji.family.application.FamilyApplicationService;
 import com.jiawuji.location.application.LocationApplicationService;
+import com.jiawuji.location.application.LocationApplicationService.ApplyTemplateResult;
 import com.jiawuji.location.application.LocationApplicationService.DetailView;
 import com.jiawuji.location.application.LocationApplicationService.LocationView;
+import com.jiawuji.location.application.LocationWxacodeService;
+import com.jiawuji.location.application.LocationWxacodeService.WxacodeView;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -27,13 +30,16 @@ import java.util.List;
 public class LocationController {
 
     private final LocationApplicationService locationApplicationService;
+    private final LocationWxacodeService locationWxacodeService;
     private final FamilyApplicationService familyApplicationService;
     private final AuditLogService auditLogService;
 
     public LocationController(LocationApplicationService locationApplicationService,
+                              LocationWxacodeService locationWxacodeService,
                               FamilyApplicationService familyApplicationService,
                               AuditLogService auditLogService) {
         this.locationApplicationService = locationApplicationService;
+        this.locationWxacodeService = locationWxacodeService;
         this.familyApplicationService = familyApplicationService;
         this.auditLogService = auditLogService;
     }
@@ -51,14 +57,36 @@ public class LocationController {
         long familyId = currentFamilyId();
         LocationView view = locationApplicationService.create(familyId,
                 new LocationApplicationService.CreateCommand(request.parentId(), request.name(),
-                        request.type(), request.description(), request.sortOrder()));
+                        request.type(), request.description(),
+                        request.sortOrder()));
         auditLogService.record(familyId, UserContext.require(), "CREATE_LOCATION", "LOCATION", view.id());
         return Result.ok(view);
+    }
+
+    /** 按预设户型空间模板一键初始化房间与收纳容器。 */
+    @PostMapping("/templates/apply")
+    public Result<ApplyTemplateResult> applyTemplate(@Valid @RequestBody ApplyTemplateRequest request) {
+        long userId = UserContext.require();
+        long familyId = familyApplicationService.requireMembership(userId).familyId();
+        boolean skipExisting = request.skipExisting() == null || request.skipExisting();
+        ApplyTemplateResult result = locationApplicationService.applyTemplate(
+                familyId, request.templateKey(), skipExisting);
+        if (result.createdCount() > 0) {
+            auditLogService.record(familyId, userId, "APPLY_LOCATION_TEMPLATE", "LOCATION", null);
+        }
+        return Result.ok(result);
     }
 
     @GetMapping("/{id}")
     public Result<DetailView> detail(@PathVariable long id) {
         return Result.ok(locationApplicationService.detail(currentFamilyId(), id));
+    }
+
+    /** 生成收纳箱主题配色小程序码（用于生成精美收纳标签贴纸）。 */
+    @GetMapping("/{id}/wxacode")
+    public Result<WxacodeView> wxacode(@PathVariable long id,
+                                       @RequestParam(defaultValue = "cream") String theme) {
+        return Result.ok(locationWxacodeService.generate(currentFamilyId(), id, theme));
     }
 
     /** parentId 传 0 表示移到顶层，不传则保持原父级。 */
@@ -68,7 +96,8 @@ public class LocationController {
         long familyId = currentFamilyId();
         LocationView view = locationApplicationService.update(familyId, id,
                 new LocationApplicationService.UpdateCommand(request.parentId(), request.name(),
-                        request.type(), request.description(), request.sortOrder()));
+                        request.type(), request.description(),
+                        request.sortOrder()));
         auditLogService.record(familyId, UserContext.require(), "UPDATE_LOCATION", "LOCATION", id);
         return Result.ok(view);
     }
@@ -102,5 +131,10 @@ public class LocationController {
             String type,
             @Size(max = 255, message = "位置描述过长") String description,
             Integer sortOrder) {
+    }
+
+    public record ApplyTemplateRequest(
+            @NotBlank(message = "请选择空间模板") String templateKey,
+            Boolean skipExisting) {
     }
 }

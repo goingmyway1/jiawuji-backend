@@ -21,8 +21,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 @Service
 public class RestockApplicationService {
@@ -84,6 +86,56 @@ public class RestockApplicationService {
         } catch (DuplicateKeyException ex) {
             throw new BizException(ErrorCode.RESTOCK_DUPLICATE, "该物品已存在待购买项，可合并到已有项");
         }
+    }
+
+    /** 常备清单缺项一键批量加入待购：已存在于待购清单的同名/同物品项自动跳过。 */
+    @Transactional
+    public BatchCreateResult batchCreate(long familyId, long userId, List<CreateCommand> commands) {
+        if (commands == null || commands.isEmpty()) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "请选择要添加的补货项");
+        }
+        if (commands.size() > 50) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "单次批量添加不超过 50 项");
+        }
+        List<RestockRow> pending = restockRepository.list(familyId, "PENDING");
+        Set<Long> existingItemIds = new HashSet<>();
+        Set<String> existingNames = new HashSet<>();
+        for (RestockRow row : pending) {
+            if (row.itemId() != null) {
+                existingItemIds.add(row.itemId());
+            }
+            if (row.name() != null) {
+                existingNames.add(row.name().trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        int created = 0;
+        int skipped = 0;
+        for (CreateCommand cmd : commands) {
+            if (cmd.itemId() != null && existingItemIds.contains(cmd.itemId())) {
+                skipped += 1;
+                continue;
+            }
+            String normName = cmd.name() == null ? "" : cmd.name().trim().toLowerCase(Locale.ROOT);
+            if (cmd.itemId() == null && !normName.isEmpty() && existingNames.contains(normName)) {
+                skipped += 1;
+                continue;
+            }
+            try {
+                RestockView view = create(familyId, userId, cmd);
+                created += 1;
+                if (view.itemId() != null) {
+                    existingItemIds.add(view.itemId());
+                }
+                existingNames.add(view.name().trim().toLowerCase(Locale.ROOT));
+            } catch (BizException ex) {
+                if (ex.getErrorCode() == ErrorCode.RESTOCK_DUPLICATE) {
+                    skipped += 1;
+                } else {
+                    throw ex;
+                }
+            }
+        }
+        return new BatchCreateResult(created, skipped);
     }
 
     @Transactional
@@ -190,6 +242,9 @@ public class RestockApplicationService {
 
     public record CreateCommand(Long itemId, String name, BigDecimal quantity, String unit,
                                 Long locationId, BigDecimal purchasePrice, String note) {
+    }
+
+    public record BatchCreateResult(int createdCount, int skippedCount) {
     }
 
     public record UpdateCommand(BigDecimal quantity, BigDecimal purchasePrice, Long locationId,

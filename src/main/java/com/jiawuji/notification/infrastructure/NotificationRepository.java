@@ -17,6 +17,16 @@ import java.util.Optional;
 @Repository
 public class NotificationRepository {
 
+    private static final String EFFECTIVE_EXPIRY_EXPR = """
+            CASE
+              WHEN expiry_date IS NOT NULL AND opened_date IS NOT NULL AND COALESCE(opened_shelf_days, 0) > 0
+                THEN LEAST(expiry_date, DATE_ADD(opened_date, INTERVAL opened_shelf_days DAY))
+              WHEN opened_date IS NOT NULL AND COALESCE(opened_shelf_days, 0) > 0
+                THEN DATE_ADD(opened_date, INTERVAL opened_shelf_days DAY)
+              ELSE expiry_date
+            END
+            """;
+
     private final JdbcTemplate jdbc;
 
     public NotificationRepository(JdbcTemplate jdbc) {
@@ -162,26 +172,44 @@ public class NotificationRepository {
     }
 
     public List<Long> familyIdsWithExpiryItems() {
-        return jdbc.queryForList("""
-                SELECT DISTINCT family_id FROM item
-                 WHERE status = 'ACTIVE' AND enable_expiry_alert = 1 AND expiry_date IS NOT NULL
-                """, Long.class);
+        return jdbc.queryForList("SELECT DISTINCT family_id FROM item "
+                + "WHERE status = 'ACTIVE' AND enable_expiry_alert = 1 AND ("
+                + EFFECTIVE_EXPIRY_EXPR + ") IS NOT NULL", Long.class);
     }
 
     public List<ExpiryItem> expiryItems(long familyId, LocalDate from, LocalDate to) {
-        return jdbc.query("""
-                SELECT id, name, unit, expiry_date FROM item
-                 WHERE family_id = ? AND status = 'ACTIVE' AND enable_expiry_alert = 1
-                   AND expiry_date BETWEEN ? AND ?
-                """, ExpiryItem.MAPPER, familyId, from, to);
+        return jdbc.query("SELECT id, name, unit, (" + EFFECTIVE_EXPIRY_EXPR + ") AS expiry_date "
+                + "FROM item WHERE family_id = ? AND status = 'ACTIVE' AND enable_expiry_alert = 1 "
+                + "AND (" + EFFECTIVE_EXPIRY_EXPR + ") BETWEEN ? AND ?",
+                ExpiryItem.MAPPER, familyId, from, to);
     }
 
     public List<ExpiryItem> expiredItems(long familyId, LocalDate today) {
+        return jdbc.query("SELECT id, name, unit, (" + EFFECTIVE_EXPIRY_EXPR + ") AS expiry_date "
+                + "FROM item WHERE family_id = ? AND status = 'ACTIVE' AND enable_expiry_alert = 1 "
+                + "AND (" + EFFECTIVE_EXPIRY_EXPR + ") < ?",
+                ExpiryItem.MAPPER, familyId, today);
+    }
+
+    public List<Long> familyIdsWithReplaceItems() {
+        return jdbc.queryForList("""
+                SELECT DISTINCT family_id FROM item
+                 WHERE status = 'ACTIVE' AND enable_replace_alert = 1
+                   AND COALESCE(replace_cycle_days, 0) > 0
+                   AND last_replaced_date IS NOT NULL
+                """, Long.class);
+    }
+
+    public List<ReplaceDueItem> replaceDueItems(long familyId, LocalDate cutoffDate) {
         return jdbc.query("""
-                SELECT id, name, unit, expiry_date FROM item
-                 WHERE family_id = ? AND status = 'ACTIVE' AND enable_expiry_alert = 1
-                   AND expiry_date < ?
-                """, ExpiryItem.MAPPER, familyId, today);
+                SELECT id, name,
+                       DATE_ADD(last_replaced_date, INTERVAL replace_cycle_days DAY) AS next_replace_date
+                  FROM item
+                 WHERE family_id = ? AND status = 'ACTIVE' AND enable_replace_alert = 1
+                   AND COALESCE(replace_cycle_days, 0) > 0
+                   AND last_replaced_date IS NOT NULL
+                   AND DATE_ADD(last_replaced_date, INTERVAL replace_cycle_days DAY) <= ?
+                """, ReplaceDueItem.MAPPER, familyId, cutoffDate);
     }
 
     public Optional<ItemInfo> itemInfo(long familyId, long itemId) {
@@ -200,7 +228,15 @@ public class NotificationRepository {
 
     public Optional<ExpiryInfo> expiryInfo(long familyId, long itemId) {
         return jdbc.query("""
-                SELECT i.name, i.note, i.expiry_date, COALESCE(s.quantity, 0) AS quantity
+                SELECT i.name, i.note,
+                       CASE
+                         WHEN i.expiry_date IS NOT NULL AND i.opened_date IS NOT NULL AND COALESCE(i.opened_shelf_days, 0) > 0
+                           THEN LEAST(i.expiry_date, DATE_ADD(i.opened_date, INTERVAL i.opened_shelf_days DAY))
+                         WHEN i.opened_date IS NOT NULL AND COALESCE(i.opened_shelf_days, 0) > 0
+                           THEN DATE_ADD(i.opened_date, INTERVAL i.opened_shelf_days DAY)
+                         ELSE i.expiry_date
+                       END AS expiry_date,
+                       COALESCE(s.quantity, 0) AS quantity
                   FROM item i
                   LEFT JOIN stock s ON s.item_id = i.id AND s.family_id = i.family_id
                  WHERE i.family_id = ? AND i.id = ?
@@ -291,7 +327,7 @@ public class NotificationRepository {
                 " WHERE n.family_id = ? AND (n.level = 'FAMILY' OR n.target_user_id = ?)");
         switch (filter == null ? "" : filter.toUpperCase()) {
             case "STOCK" -> sql.append(" AND n.type IN ('STOCK_LOW', 'STOCK_OUT')");
-            case "EXPIRY" -> sql.append(" AND n.type IN ('EXPIRY_SOON', 'EXPIRY_URGENT', 'EXPIRED')");
+            case "EXPIRY" -> sql.append(" AND n.type IN ('EXPIRY_SOON', 'EXPIRY_URGENT', 'EXPIRED', 'REPLACE_DUE')");
             case "FAMILY" -> sql.append(" AND n.type IN ('MEMBER', 'FAMILY', 'SUMMARY')");
             default -> {
             }
@@ -317,7 +353,8 @@ public class NotificationRepository {
     public record PreferenceRow(boolean stockAlert, boolean expiryAlert, boolean familyAlert,
                                 int expiryWindowDays, boolean subscribeEnabled,
                                 int dailySummaryHour) {
-        public static final PreferenceRow DEFAULT = new PreferenceRow(true, true, true, 30, false, 9);        static final RowMapper<PreferenceRow> MAPPER = (rs, rowNum) -> new PreferenceRow(
+        public static final PreferenceRow DEFAULT = new PreferenceRow(true, true, true, 30, false, 9);
+        static final RowMapper<PreferenceRow> MAPPER = (rs, rowNum) -> new PreferenceRow(
                 rs.getBoolean("stock_alert"),
                 rs.getBoolean("expiry_alert"),
                 rs.getBoolean("family_alert"),
@@ -339,6 +376,13 @@ public class NotificationRepository {
                 rs.getString("name"),
                 rs.getString("unit"),
                 rs.getObject("expiry_date", LocalDate.class));
+    }
+
+    public record ReplaceDueItem(long id, String name, LocalDate nextReplaceDate) {
+        static final RowMapper<ReplaceDueItem> MAPPER = (rs, rowNum) -> new ReplaceDueItem(
+                rs.getLong("id"),
+                rs.getString("name"),
+                rs.getObject("next_replace_date", LocalDate.class));
     }
 
     public record ItemInfo(long id, String name, String unit) {
