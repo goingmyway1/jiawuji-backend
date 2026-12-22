@@ -111,7 +111,7 @@ public class WxAccessTokenProvider {
                     .body(String.class);
             TokenResponse response = parse(body);
             if (response == null || response.access_token() == null || response.access_token().isBlank()) {
-                log.warn("获取微信 access_token 失败：{}", body);
+                log.warn("获取微信 access_token 失败：code={}", response == null ? null : response.errcode());
                 return null;
             }
             int expiresIn = response.expires_in() == null ? 7200 : response.expires_in();
@@ -126,7 +126,7 @@ public class WxAccessTokenProvider {
             }
             return token;
         } catch (RuntimeException ex) {
-            log.warn("请求微信 access_token 异常：{}", ex.getMessage());
+            log.warn("请求微信 access_token 异常：{}", ex.getClass().getSimpleName());
             return null;
         }
     }
@@ -138,7 +138,7 @@ public class WxAccessTokenProvider {
         try {
             return objectMapper.readValue(body, TokenResponse.class);
         } catch (JacksonException ex) {
-            log.warn("微信 access_token 返回非 JSON：{}", body);
+            log.warn("微信 access_token 返回非 JSON");
             return null;
         }
     }

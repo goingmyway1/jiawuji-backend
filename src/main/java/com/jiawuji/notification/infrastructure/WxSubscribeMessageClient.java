@@ -51,10 +51,12 @@ public class WxSubscribeMessageClient {
                 return new SendResult(false, null, -1, "获取 access_token 失败");
             }
             try {
+                byte[] json = objectMapper.writeValueAsBytes(payload);
                 String body = restClient.post()
                         .uri(SEND_URL + "?access_token={token}", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .body(payload)
+                        .contentLength(json.length)
+                        .body(json)
                         .retrieve()
                         .body(String.class);
                 SendResponse response = parse(body);
@@ -72,8 +74,8 @@ public class WxSubscribeMessageClient {
                 }
                 return new SendResult(false, null, -1, "微信返回异常");
             } catch (RuntimeException ex) {
-                log.warn("订阅消息发送失败：template={} err={}", templateId, ex.getMessage());
-                return new SendResult(false, null, -1, ex.getMessage());
+                log.warn("订阅消息发送失败：{}", ex.getClass().getSimpleName());
+                return new SendResult(false, null, -1, "微信订阅消息请求失败");
             }
         }
         return new SendResult(false, null, -1, "access_token 重试失败");

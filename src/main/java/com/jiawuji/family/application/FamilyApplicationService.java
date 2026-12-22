@@ -14,6 +14,7 @@ import com.jiawuji.family.infrastructure.FamilyRepository;
 import com.jiawuji.family.infrastructure.FamilyRepository.FamilyRow;
 import com.jiawuji.notification.application.NotificationApplicationService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -56,9 +57,10 @@ public class FamilyApplicationService {
     }
 
     /** 创建家庭：创建者成为 OWNER，并复制 12 个预设分类。 */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FamilyView create(long userId, String name, String iconKey) {
         contentSecurityChecker.check(name, userId);
+        lockUser(userId);
         if (memberRepository.findActiveByUserId(userId).isPresent()) {
             throw new BizException(ErrorCode.FAMILY_ALREADY_JOINED);
         }
@@ -77,11 +79,18 @@ public class FamilyApplicationService {
         return toView(family, "OWNER", 1);
     }
 
+    private void lockUser(long userId) {
+        if (!memberRepository.lockActiveUser(userId)) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+    }
+
     /** 通过邀请码加入家庭，校验有效期与人数上限。 */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FamilyView join(long userId, String inviteCode) {
+        lockUser(userId);
         MemberRow current = memberRepository.findActiveByUserId(userId).orElse(null);
-        FamilyRow family = familyRepository.findByInviteCode(inviteCode.toUpperCase())
+        FamilyRow family = familyRepository.lockByInviteCode(inviteCode.toUpperCase())
                 .orElseThrow(() -> new BizException(ErrorCode.INVITE_CODE_INVALID));
         if (!"ACTIVE".equals(family.status())
                 || family.inviteCodeExpireAt().isBefore(LocalDateTime.now(ZONE))) {

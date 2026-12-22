@@ -14,6 +14,8 @@ public enum ErrorCode {
     NOT_FOUND(10004, "资源不存在"),
     CONTENT_RISKY(10005, "内容包含敏感信息，请修改后重试"),
 
+    CONTENT_REVIEW(10006, "内容需要复核，请修改后重新提交"),
+
     UNAUTHORIZED(11001, "未登录或登录已失效"),
     NOT_MEMBER(11002, "非家庭成员"),
     FORBIDDEN(11003, "权限不足"),
@@ -31,6 +33,8 @@ public enum ErrorCode {
     USAGE_AMOUNT_INVALID(13002, "使用量必须大于 0"),
     UNDO_WINDOW_EXPIRED(13003, "已超出撤销时间窗口"),
     ADJUST_REASON_REQUIRED(13004, "调整库存必须填写原因"),
+
+    UNDO_STOCK_CHANGED(13005, "盘点后库存已变更，请重新盘点"),
 
     RESTOCK_DUPLICATE(14001, "该物品已存在待购买项"),
     RESTOCK_STATUS_ILLEGAL(14002, "补货项当前状态不允许该操作"),

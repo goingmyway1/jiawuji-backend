@@ -44,6 +44,14 @@ public class LocationApplicationService {
         List<LocationRow> rows = parentId == null
                 ? locationRepository.listTopLevel(familyId, normalizedType)
                 : locationRepository.listChildren(familyId, parentId, normalizedType);
+        return views(familyId, rows);
+    }
+
+    public List<LocationView> tree(long familyId) {
+        return views(familyId, locationRepository.listAll(familyId));
+    }
+
+    private List<LocationView> views(long familyId, List<LocationRow> rows) {
         Map<Long, Integer> itemCounts = locationRepository.countItemsByLocation(familyId);
         Map<Long, Integer> childCounts = locationRepository.countChildrenByParent(familyId);
         return rows.stream()

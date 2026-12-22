@@ -18,7 +18,7 @@ import java.util.Optional;
 @Repository
 public class ItemRepository {
 
-    private static final String EFFECTIVE_EXPIRY_EXPR = """
+    static final String EFFECTIVE_EXPIRY_EXPR = """
             CASE
               WHEN i.expiry_date IS NOT NULL AND i.opened_date IS NOT NULL AND COALESCE(i.opened_shelf_days, 0) > 0
                 THEN LEAST(i.expiry_date, DATE_ADD(i.opened_date, INTERVAL i.opened_shelf_days DAY))

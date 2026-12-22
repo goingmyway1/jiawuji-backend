@@ -74,6 +74,12 @@ public class LocationRepository {
                 LocationRow.MAPPER, familyId, parentId, name).stream().findFirst();
     }
 
+    public List<LocationRow> listAll(long familyId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM location "
+                        + "WHERE family_id = ? ORDER BY parent_id, sort_order, id",
+                LocationRow.MAPPER, familyId);
+    }
+
     public List<LocationRow> listTopLevel(long familyId, String type) {
         if (type == null || type.isBlank()) {
             return jdbc.query("SELECT " + COLUMNS + " FROM location "

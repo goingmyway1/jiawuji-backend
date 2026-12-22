@@ -142,3 +142,21 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/families \
 3. **`Unsupported class file major version`**：JDK 版本低于 25，请切换到 JDK 25 后重新构建。
 4. **端口被占用**：通过 `--server.port=新端口` 启动，或释放 8080 端口。
 5. **登录返回 401**：确认请求头为 `Authorization: Bearer <token>`；本地调试需带 `--spring.profiles.active=dev` 才能用假 code 登录。
+
+## 业务回归测试
+
+使用 JDK 25 和已启动的 MySQL 8、Redis 7。以下命令在项目 Docker MySQL 中创建独立库，测试使用 dev 登录和随机 HTTP 端口，保留测试数据供排查。每次使用新账号，无需清库。
+
+```bash
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE IF NOT EXISTS jiawuji_test CHARACTER SET utf8mb4"'
+DB_NAME=jiawuji_test SPRING_DATA_REDIS_DATABASE=14 SPRING_PROFILES_ACTIVE=dev ./mvnw test
+```
+
+仅当 DB_NAME 为 jiawuji_test 或带下划线与字母数字后缀的测试库名时，BusinessFlowTests 才会运行。测试覆盖家庭并发、库存撤销、自动补货、位置查询和延后入库。
+
+升级已有库到 V3 前，先检查是否有用户存在多条有效家庭关系。若有结果，请核实应保留的关系后再迁移，脚本不会自动删除历史记录。
+
+```sql
+SELECT user_id, COUNT(*) FROM family_member
+WHERE status = 'ACTIVE' GROUP BY user_id HAVING COUNT(*) > 1;
+```

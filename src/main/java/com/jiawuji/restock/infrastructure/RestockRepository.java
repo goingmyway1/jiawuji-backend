@@ -84,18 +84,27 @@ public class RestockRepository {
 
     /** 标记已购买；stocked 表示已同步入库。 */
     public int markPurchased(long familyId, long id, long purchasedBy, BigDecimal purchasePrice,
-                             boolean stocked) {
+                             BigDecimal quantity, Long locationId, boolean stocked) {
         return jdbc.update("""
                 UPDATE shopping_list_item
                    SET status = 'PURCHASED', purchased_by = ?, purchased_at = NOW(3),
-                       stocked = ?, purchase_price = COALESCE(?, purchase_price), version = version + 1
+                       stocked = ?, purchase_price = ?, quantity = ?, location_id = ?, version = version + 1
                  WHERE family_id = ? AND id = ? AND status = 'PENDING'
-                """, purchasedBy, stocked ? 1 : 0, purchasePrice, familyId, id);
+                """, purchasedBy, stocked ? 1 : 0, purchasePrice, quantity, locationId, familyId, id);
     }
 
     public int markStocked(long familyId, long id) {
         return jdbc.update("UPDATE shopping_list_item SET stocked = 1, version = version + 1 "
-                + "WHERE family_id = ? AND id = ? AND status = 'PURCHASED'", familyId, id);
+                + "WHERE family_id = ? AND id = ? AND status = 'PURCHASED' AND stocked = 0", familyId, id);
+    }
+
+    /** 用户手动编辑后 version 会递增，保留用户确认过的待购项。 */
+    public void cancelUntouchedAuto(long familyId, long itemId) {
+        jdbc.update("""
+                UPDATE shopping_list_item SET status = 'CANCELED', version = version + 1
+                 WHERE family_id = ? AND item_id = ? AND status = 'PENDING'
+                   AND source = 'AUTO' AND version = 0
+                """, familyId, itemId);
     }
 
     /** 物品归档/删除时取消待购项；onlyAuto 为 true 时只取消系统自动生成的。 */

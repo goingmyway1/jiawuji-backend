@@ -44,6 +44,12 @@ public class LocationController {
         this.auditLogService = auditLogService;
     }
 
+    /** 全部节点按 parentId 关联，客户端一次取齐后构建位置树。 */
+    @GetMapping("/tree")
+    public Result<List<LocationView>> tree() {
+        return Result.ok(locationApplicationService.tree(currentFamilyId()));
+    }
+
     /** 顶层列表传 parentId 为空，下钻传 parentId。 */
     @GetMapping
     public Result<List<LocationView>> list(@RequestParam(required = false) String type,

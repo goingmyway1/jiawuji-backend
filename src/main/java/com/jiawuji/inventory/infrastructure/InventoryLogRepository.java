@@ -30,12 +30,17 @@ public class InventoryLogRepository {
                 .withTableName("inventory_log")
                 .usingColumns("family_id", "item_id", "stock_id", "action", "quantity",
                         "before_quantity", "after_quantity", "unit_snapshot", "from_location_id",
-                        "to_location_id", "user_id", "note", "idempotency_key")
+                        "to_location_id", "user_id", "note", "idempotency_key", "reversal_of_log_id")
                 .usingGeneratedKeyColumns("id");
     }
 
     public long create(LogData data) {
+        return create(data, null);
+    }
+
+    public long create(LogData data, Long reversalOfLogId) {
         Map<String, Object> params = new HashMap<>();
+        params.put("reversal_of_log_id", reversalOfLogId);
         params.put("family_id", data.familyId());
         params.put("item_id", data.itemId());
         params.put("stock_id", data.stockId());
@@ -87,11 +92,16 @@ public class InventoryLogRepository {
         return count(familyId, itemId) > 0;
     }
 
-    public boolean existsReversal(long familyId, long itemId, String note) {
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM inventory_log "
-                        + "WHERE family_id = ? AND item_id = ? AND action = 'REVERSAL' AND note = ?",
-                Integer.class, familyId, itemId, note);
-        return count != null && count > 0;
+    public boolean hasLaterChange(long familyId, long itemId, long logId) {
+        return !jdbc.queryForList("SELECT id FROM inventory_log WHERE family_id = ? AND item_id = ? "
+                        + "AND id > ? AND (before_quantity <> after_quantity OR action = 'ADJUST') LIMIT 1",
+                Long.class, familyId, itemId, logId).isEmpty();
+    }
+
+    public Optional<LogRow> findReversal(long familyId, long itemId, long logId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM inventory_log "
+                        + "WHERE family_id = ? AND item_id = ? AND reversal_of_log_id = ?",
+                LogRow.MAPPER, familyId, itemId, logId).stream().findFirst();
     }
 
     public record LogData(long familyId, long itemId, long stockId, String action,

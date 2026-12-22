@@ -4,6 +4,7 @@ import com.jiawuji.common.error.BizException;
 import com.jiawuji.common.error.ErrorCode;
 import com.jiawuji.common.util.QuantityPolicy;
 import com.jiawuji.inventory.application.InventoryCommandService;
+import com.jiawuji.location.application.LocationQueryService;
 import com.jiawuji.restock.infrastructure.RestockRepository;
 import com.jiawuji.restock.infrastructure.RestockRepository.RestockRow;
 import org.springframework.stereotype.Service;
@@ -18,11 +19,14 @@ import java.math.BigDecimal;
 @Service
 public class RestockPurchaseProcessor {
 
+    private final LocationQueryService locationQueryService;
     private final RestockRepository restockRepository;
     private final InventoryCommandService inventoryCommandService;
 
     public RestockPurchaseProcessor(RestockRepository restockRepository,
-                                    InventoryCommandService inventoryCommandService) {
+                                    InventoryCommandService inventoryCommandService,
+                                    LocationQueryService locationQueryService) {
+        this.locationQueryService = locationQueryService;
         this.restockRepository = restockRepository;
         this.inventoryCommandService = inventoryCommandService;
     }
@@ -47,13 +51,16 @@ public class RestockPurchaseProcessor {
             }
             inventoryCommandService.inbound(familyId, userId, row.itemId(), quantity, locationId,
                     purchasePrice, null, "补货入库", composeKey(idemKey, row.id()), "PURCHASE");
-            if (restockRepository.markPurchased(familyId, row.id(), userId, purchasePrice, true) == 0) {
+            if (restockRepository.markPurchased(familyId, row.id(), userId, purchasePrice,
+                    quantity, locationId, true) == 0) {
                 throw new BizException(ErrorCode.RESTOCK_STATUS_ILLEGAL);
             }
             return new PurchaseOutcome(row.id(), row.itemId(), quantity, true);
         }
         if ("MARK_ONLY".equals(mode)) {
-            if (restockRepository.markPurchased(familyId, row.id(), userId, purchasePrice, false) == 0) {
+            locationQueryService.requireIfPresent(familyId, locationId);
+            if (restockRepository.markPurchased(familyId, row.id(), userId, purchasePrice,
+                    quantity, locationId, false) == 0) {
                 throw new BizException(ErrorCode.RESTOCK_STATUS_ILLEGAL);
             }
             return new PurchaseOutcome(row.id(), row.itemId(), quantity, false);

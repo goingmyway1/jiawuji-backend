@@ -20,6 +20,12 @@ public class FamilyMemberRepository {
         this.jdbc = jdbc;
     }
 
+    /** 没有成员记录时也能串行化同一用户的创建、加入请求。 */
+    public boolean lockActiveUser(long userId) {
+        return !jdbc.queryForList("SELECT id FROM app_user WHERE id = ? AND status = 'ACTIVE' FOR UPDATE",
+                Long.class, userId).isEmpty();
+    }
+
     public void create(long familyId, long userId, String nickname, String avatar, String role) {
         jdbc.update("""
                 INSERT INTO family_member(family_id, user_id, nickname_snapshot, avatar_snapshot, role, status, joined_at)

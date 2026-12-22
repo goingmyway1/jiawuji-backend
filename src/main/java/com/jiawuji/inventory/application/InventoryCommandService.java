@@ -249,6 +249,17 @@ public class InventoryCommandService {
     /** 5 秒内撤销，追加反向流水，不删除原流水。 */
     @Transactional
     public CommandResult undo(long familyId, long userId, long itemId, long logId, String idemKey) {
+        // 先锁定库存，再读取流水，避免并发撤销读取锁等待前的旧快照。
+        StockRow stock = lockStock(familyId, itemId);
+        String marker = "撤销流水#" + logId;
+        String key = idemKey == null ? null : IdempotencyKeys.require(idemKey);
+        LogRow prior = inventoryLogRepository.findReversal(familyId, itemId, logId).orElse(null);
+        if (prior != null) {
+            if (key != null && key.equals(prior.idempotencyKey()) && prior.userId() == userId) {
+                return replayResult(familyId, prior);
+            }
+            throw new BizException(ErrorCode.DUPLICATE_REQUEST, "该流水已撤销");
+        }
         LogRow original = inventoryLogRepository.find(familyId, itemId, logId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库存流水不存在"));
         if (!UNDOABLE_ACTIONS.contains(original.action())) {
@@ -260,11 +271,6 @@ public class InventoryCommandService {
             throw new BizException(ErrorCode.UNDO_WINDOW_EXPIRED);
         }
         ItemSnapshot item = itemApplicationService.requireSnapshot(familyId, itemId);
-        StockRow stock = lockStock(familyId, itemId);
-        String marker = "撤销流水#" + logId;
-        if (inventoryLogRepository.existsReversal(familyId, itemId, marker)) {
-            throw new BizException(ErrorCode.DUPLICATE_REQUEST, "该流水已撤销");
-        }
         BigDecimal before = stock.quantity();
         BigDecimal after;
         switch (original.action()) {
@@ -276,6 +282,9 @@ public class InventoryCommandService {
                 after = before.subtract(original.quantity());
             }
             case "ADJUST" -> {
+                if (inventoryLogRepository.hasLaterChange(familyId, itemId, logId)) {
+                    throw new BizException(ErrorCode.UNDO_STOCK_CHANGED);
+                }
                 stockRepository.setQuantity(stock.id(), familyId, original.beforeQuantity());
                 after = original.beforeQuantity();
             }
@@ -286,7 +295,7 @@ public class InventoryCommandService {
         }
         long reversalId = writeLog(new LogData(familyId, itemId, stock.id(), "REVERSAL",
                 original.quantity(), before, after, item.unit(), stock.locationId(),
-                stock.locationId(), userId, marker, idemKey));
+                stock.locationId(), userId, marker, key), logId);
         publish(familyId, itemId, reversalId, before, after, item, "UNDO");
         return new CommandResult(reversalId, itemId, item.name(), after, item.unit(),
                 StockState.of(after, item.minQuantity()).name());
@@ -298,8 +307,12 @@ public class InventoryCommandService {
     }
 
     private long writeLog(LogData data) {
+        return writeLog(data, null);
+    }
+
+    private long writeLog(LogData data, Long reversalOfLogId) {
         try {
-            return inventoryLogRepository.create(data);
+            return inventoryLogRepository.create(data, reversalOfLogId);
         } catch (DuplicateKeyException ex) {
             throw new BizException(ErrorCode.DUPLICATE_REQUEST);
         }

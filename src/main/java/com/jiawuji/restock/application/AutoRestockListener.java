@@ -36,6 +36,10 @@ public class AutoRestockListener {
         if (event.isPurchase()) {
             return;
         }
+        if (StockState.NORMAL.name().equals(event.afterState())) {
+            restockRepository.cancelUntouchedAuto(event.familyId(), event.itemId());
+            return;
+        }
         evaluate(event.familyId(), event.itemId());
     }
 

@@ -46,6 +46,11 @@ public class FamilyRepository {
         return jdbc.query("SELECT " + COLUMNS + " FROM family WHERE id = ?", FamilyRow.MAPPER, id).stream().findFirst();
     }
 
+    public Optional<FamilyRow> lockByInviteCode(String inviteCode) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM family WHERE invite_code = ? FOR UPDATE",
+                FamilyRow.MAPPER, inviteCode).stream().findFirst();
+    }
+
     public Optional<FamilyRow> findByInviteCode(String inviteCode) {
         return jdbc.query("SELECT " + COLUMNS + " FROM family WHERE invite_code = ?", FamilyRow.MAPPER, inviteCode)
                 .stream().findFirst();
